@@ -6,6 +6,7 @@
 //!   (Apple-style TTML), BiniLyrics (TTML), LRCLib (LRC and plain), Legato (KuGou LRC) and
 //!   Portato (QQ QRC). It dropped Musixmatch, as the extension did.
 //! - Unison, the community lyrics service, answers a plain GET.
+//! - SimpMusic Lyrics, another community service, answers a plain GET by video id.
 //! - YouTube Music's own Lyrics tab, plain text (see `ytm::lyrics`).
 //! - LRCLib directly, by the song's bare title, when the stream brought nothing from it.
 //! - The original's LRCLib lyrics, retimed for a speed edit with no synced lyrics.
@@ -24,6 +25,7 @@ use unicode_normalization::UnicodeNormalization;
 
 const API: &str = "https://lyrics.api.dacubeking.com/";
 const UNISON_API: &str = "https://unison.betterlyrics.org/lyrics";
+const SIMPMUSIC_API: &str = "https://api-lyrics.simpmusic.org/v1";
 const LRCLIB_SEARCH: &str = "https://lrclib.net/api/search";
 const NETEASE: &str = "https://music.163.com";
 static NETEASE_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -43,16 +45,19 @@ pub enum Provider {
     UnisonWord,
     PortatoRich,
     NeteaseWord,
+    SimpMusicRich,
     BLyricsSynced,
     UnisonSynced,
     BinimumSynced,
     LrclibSynced,
     LegatoSynced,
     NeteaseSynced,
+    SimpMusicSynced,
     OriginalRetimed,
     UnisonPlain,
     LrclibPlain,
     NeteasePlain,
+    SimpMusicPlain,
     YoutubePlain,
     /// Musixmatch lyrics a downloaded song kept from when it was a source. Never asked
     /// for, and not in the listener's order: shown after every source that is.
@@ -70,23 +75,26 @@ pub enum SyncKind {
 }
 
 impl Provider {
-    pub const ALL: [Provider; 17] = [
+    pub const ALL: [Provider; 20] = [
         Provider::BLyricsRich,
         Provider::UnisonRich,
         Provider::BinimumRich,
         Provider::UnisonWord,
         Provider::PortatoRich,
         Provider::NeteaseWord,
+        Provider::SimpMusicRich,
         Provider::BLyricsSynced,
         Provider::UnisonSynced,
         Provider::BinimumSynced,
         Provider::LrclibSynced,
         Provider::LegatoSynced,
         Provider::NeteaseSynced,
+        Provider::SimpMusicSynced,
         Provider::OriginalRetimed,
         Provider::UnisonPlain,
         Provider::LrclibPlain,
         Provider::NeteasePlain,
+        Provider::SimpMusicPlain,
         Provider::YoutubePlain,
     ];
 
@@ -99,16 +107,19 @@ impl Provider {
             Provider::UnisonWord => "unison-wordsynced",
             Provider::PortatoRich => "portato-richsynced",
             Provider::NeteaseWord => "netease-wordsynced",
+            Provider::SimpMusicRich => "simpmusic-richsynced",
             Provider::BLyricsSynced => "bLyrics-synced",
             Provider::UnisonSynced => "unison-synced",
             Provider::BinimumSynced => "binimum-synced",
             Provider::LrclibSynced => "lrclib-synced",
             Provider::LegatoSynced => "legato-synced",
             Provider::NeteaseSynced => "netease-synced",
+            Provider::SimpMusicSynced => "simpmusic-synced",
             Provider::OriginalRetimed => "original-retimed",
             Provider::UnisonPlain => "unison-plain",
             Provider::LrclibPlain => "lrclib-plain",
             Provider::NeteasePlain => "netease-plain",
+            Provider::SimpMusicPlain => "simpmusic-plain",
             Provider::YoutubePlain => "yt-lyrics",
             Provider::MusixmatchSaved => "musixmatch-saved",
         }
@@ -140,6 +151,7 @@ impl Provider {
             Provider::LrclibSynced | Provider::LrclibPlain => "LRCLib",
             Provider::LegatoSynced => "KuGou (Legato)",
             Provider::NeteaseWord | Provider::NeteaseSynced | Provider::NeteasePlain => "NetEase Cloud Music",
+            Provider::SimpMusicRich | Provider::SimpMusicSynced | Provider::SimpMusicPlain => "SimpMusic",
             Provider::OriginalRetimed => crate::tr!("player-lyrics-original-retimed"),
             Provider::YoutubePlain => "YouTube Music",
             Provider::MusixmatchSaved => "Musixmatch",
@@ -158,16 +170,17 @@ impl Provider {
     pub fn sync(self) -> SyncKind {
         match self {
             Provider::BLyricsRich | Provider::UnisonRich | Provider::BinimumRich => SyncKind::Syllable,
-            Provider::UnisonWord | Provider::PortatoRich | Provider::NeteaseWord => SyncKind::Word,
+            Provider::UnisonWord | Provider::PortatoRich | Provider::NeteaseWord | Provider::SimpMusicRich => SyncKind::Word,
             Provider::BLyricsSynced
             | Provider::UnisonSynced
             | Provider::BinimumSynced
             | Provider::LrclibSynced
             | Provider::LegatoSynced
             | Provider::NeteaseSynced
+            | Provider::SimpMusicSynced
             | Provider::OriginalRetimed
             | Provider::MusixmatchSaved => SyncKind::Line,
-            Provider::UnisonPlain | Provider::LrclibPlain | Provider::NeteasePlain | Provider::YoutubePlain => SyncKind::Unsynced,
+            Provider::UnisonPlain | Provider::LrclibPlain | Provider::NeteasePlain | Provider::SimpMusicPlain | Provider::YoutubePlain => SyncKind::Unsynced,
         }
     }
 }
@@ -431,9 +444,9 @@ impl Client {
         }
     }
 
-    /// Every source's lyrics for a song: the Better Lyrics stream, Unison and `youtube`
-    /// (YouTube Music's own, from `ytm::lyrics`) together, then LRCLib directly if the
-    /// stream brought nothing from it.
+    /// Every source's lyrics for a song: the Better Lyrics stream, Unison, SimpMusic and
+    /// `youtube` (YouTube Music's own, from `ytm::lyrics`) together, then LRCLib directly
+    /// if the stream brought nothing from it.
     pub async fn fetch(&self, q: &Query<'_>, youtube: impl Future<Output = anyhow::Result<Option<String>>>) -> anyhow::Result<LyricsSet> {
         let netease_on = NETEASE_ENABLED.load(Ordering::Relaxed);
         if let Some((_, _, l)) = self.recent.lock().unwrap().iter().find(|(id, on, _)| id == q.video_id && *on == netease_on) {
@@ -457,7 +470,8 @@ impl Client {
         let netease = async {
             if netease_on { self.fetch_netease(q).await } else { Ok(vec![]) }
         };
-        let (stream, unison, youtube, netease) = tokio::join!(self.fetch_stream(q), self.fetch_unison(q), youtube, netease);
+        let (stream, unison, youtube, netease, simp) =
+            tokio::join!(self.fetch_stream(q), self.fetch_unison(q), youtube, netease, self.fetch_simpmusic(q));
         let mut sources = Vec::new();
         // Whether every source answered, a "no lyrics" included: what's kept on disk is
         // only what nothing failed to add to.
@@ -491,6 +505,13 @@ impl Client {
             Err(err) => {
                 all_ok = false;
                 log::info!("NetEase lyrics: {err:#}");
+            }
+        }
+        match simp {
+            Ok(s) => sources.extend(s),
+            Err(e) => {
+                all_ok = false;
+                log::info!("simpmusic: {e:#}");
             }
         }
         // The stream asks LRCLib by YouTube's own title, which misses "Song (Official
@@ -624,6 +645,23 @@ impl Client {
         }
         let v: Value = resp.error_for_status()?.json().await?;
         Ok(from_unison(&v["data"], q.video_id, q.duration.unwrap_or(0) as i32 * 1000))
+    }
+
+    /// SimpMusic Lyrics: every submission for the video, the best-voted one per kind.
+    /// A video nobody has submitted lyrics for is a 404, which is "no lyrics".
+    async fn fetch_simpmusic(&self, q: &Query<'_>) -> anyhow::Result<Vec<Lyrics>> {
+        let resp = self
+            .http
+            .get(format!("{SIMPMUSIC_API}/{}", q.video_id))
+            .header(reqwest::header::USER_AGENT, concat!("ytm-rs/", env!("CARGO_PKG_VERSION"), " (https://github.com/grapedjuice/ytm-rs)"))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(vec![]);
+        }
+        let v: Value = resp.error_for_status()?.json().await?;
+        Ok(from_simpmusic(&v["data"], q.duration.unwrap_or(0) as i32 * 1000))
     }
 
     /// LRCLib's best match by bare title and first artist: within 3 s of the song's length
@@ -1182,6 +1220,40 @@ fn from_unison(data: &Value, video_id: &str, dur_ms: i32) -> Vec<Lyrics> {
         submitter: s(&sub["displayName"]).zip(s(&sub["keyId"])),
     };
     lyrics.into_iter().map(|l| Lyrics { unison: Some(credit.clone()), ..l }).collect()
+}
+
+/// A SimpMusic answer: a list of submissions (or one). For each kind the best-voted
+/// submission that has it is used. Its rich lyrics are read as enhanced LRC
+/// (`[mm:ss.xx] <mm:ss.xx> word`), which `parse_lrc` handles; rich lyrics with no timed
+/// words are just line-synced.
+fn from_simpmusic(data: &Value, dur_ms: i32) -> Vec<Lyrics> {
+    let items: Vec<&Value> = match data {
+        Value::Array(a) => a.iter().collect(),
+        Value::Object(_) => vec![data],
+        _ => vec![],
+    };
+    let text = |h: &Value, k: &str| h[k].as_str().filter(|t| !t.trim().is_empty()).map(str::to_owned);
+    let best = |k: &str| {
+        items.iter().filter(|h| text(h, k).is_some()).max_by_key(|h| h["vote"].as_i64().unwrap_or(0)).and_then(|h| text(h, k))
+    };
+    let mut out = Vec::new();
+    if let Some(t) = best("richSyncLyrics")
+        && let Some(mut l) = Lyrics::new(Provider::SimpMusicRich, parse_lrc(&t, dur_ms), None, lrc_songwriters(&t))
+    {
+        if l.sync != Sync::Word {
+            l.provider = Provider::SimpMusicSynced;
+        }
+        out.push(l);
+    }
+    if !out.iter().any(|l| l.provider == Provider::SimpMusicSynced)
+        && let Some(t) = best("syncedLyrics")
+    {
+        out.extend(Lyrics::new(Provider::SimpMusicSynced, parse_lrc(&t, dur_ms), None, lrc_songwriters(&t)));
+    }
+    if let Some(t) = best("plainLyric") {
+        out.extend(Lyrics::new(Provider::SimpMusicPlain, parse_plain(&t), None, vec![]));
+    }
+    out
 }
 
 // ------------------------------------------------------------------- shared helpers
@@ -2247,22 +2319,14 @@ mod tests {
             &[(1500, 2000, " Hello ", false), (3500, 1000, "world", false), (4500, 8000, "", true), (12500, 1000, "again", false), (61_230, 500, "late", false)],
             Sync::Line,
         );
-        assert_eq!(to_lrc(&l, 0), "[00:01.50]Hello
-[00:03.50]world
-[00:04.50]
-[00:12.50]again
-[00:13.50]
-[01:01.23]late
-[01:01.73]");
+        assert_eq!(to_lrc(&l, 0), "[00:01.50]Hello\n[00:03.50]world\n[00:04.50]\n[00:12.50]again\n[00:13.50]\n[01:01.23]late\n[01:01.73]");
         // Shown 0.5 s later in the app: so in the file; never before the start.
         assert_eq!(to_lrc(&l, 500).lines().next(), Some("[00:02.00]Hello"));
         assert_eq!(to_lrc(&l, -2000).lines().next(), Some("[00:00.00]Hello"));
         // Word-timed lyrics go in by line: what every LRC reader takes.
-        assert_eq!(to_lrc(&timed(&[(0, 900, "Hi", false)], Sync::Word), 0), "[00:00.00]Hi
-[00:00.90]");
+        assert_eq!(to_lrc(&timed(&[(0, 900, "Hi", false)], Sync::Word), 0), "[00:00.00]Hi\n[00:00.90]");
         // Without timing, just the words.
-        assert_eq!(to_lrc(&timed(&[(0, 0, "One", false), (0, 0, "Two", false)], Sync::None), 0), "One
-Two");
+        assert_eq!(to_lrc(&timed(&[(0, 0, "One", false), (0, 0, "Two", false)], Sync::None), 0), "One\nTwo");
     }
 
     #[test]
@@ -2415,6 +2479,29 @@ Two");
         assert_eq!(got[0].lines.iter().find(|l| !l.instrumental).unwrap().text, "synced");
         // Nothing within 3 s: nothing, rather than another song's lyrics.
         assert!(from_lrclib(&hits, 120_000).is_empty());
+    }
+
+    #[test]
+    fn simpmusic_takes_the_best_voted_of_each_kind() {
+        let data = serde_json::json!([
+            { "vote": 1, "syncedLyrics": "[00:01.00]low", "plainLyric": "low" },
+            { "vote": 5, "syncedLyrics": "[00:01.00]high", "plainLyric": "high",
+              "richSyncLyrics": "[00:01.00] <00:01.00> hi <00:01.50> there" }
+        ]);
+        let got = from_simpmusic(&data, 10_000);
+        assert_eq!(
+            got.iter().map(|l| l.provider).collect::<Vec<_>>(),
+            [Provider::SimpMusicRich, Provider::SimpMusicSynced, Provider::SimpMusicPlain]
+        );
+        assert_eq!(got[0].sync, Sync::Word);
+        assert_eq!(got[1].lines.iter().find(|l| !l.instrumental).unwrap().text, "high");
+        assert_eq!(got[2].lines[0].text, "high");
+        // Rich lyrics without timed words are line-synced, and stand in for the synced ones.
+        let line_only = serde_json::json!({ "vote": 1, "richSyncLyrics": "[00:01.00]just a line" });
+        let got = from_simpmusic(&line_only, 10_000);
+        assert_eq!(got.iter().map(|l| l.provider).collect::<Vec<_>>(), [Provider::SimpMusicSynced]);
+        assert!(from_simpmusic(&serde_json::json!([]), 0).is_empty());
+        assert!(from_simpmusic(&Value::Null, 0).is_empty());
     }
 
     #[test]
